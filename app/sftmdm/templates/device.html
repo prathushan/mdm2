@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{ sess.csrf }}">{% endmacro %}
+{% macro confirm(label) %}
+<label>Type the device name <code>{{ d.name or d.serial or d.udid }}</code><input name="confirm" required autocomplete="off"></label>
+<label>2FA code<input name="code" inputmode="numeric" required autocomplete="off"></label>
+<button class="danger">{{ label }}</button>{% endmacro %}
+{% block body %}
+{% set info = d.info|jl or {} %}{% set sec = d.security|jl or {} %}
+{% set apps = d.apps|jl or [] %}{% set profs = d.profiles|jl or [] %}
+{% set ios = d.platform == 'ios' %}{% set osname = 'iOS' if ios else 'macOS' %}{% set sup = info.IsSupervised %}{% set sup_known = info.IsSupervised is defined and info.IsSupervised is not none %}{% set can_sup = sup or not sup_known %}
+{% macro suponly() %}{% if not sup_known %} <span class="pill supo" title="Works only on supervised devices (Apple Configurator or Apple Business Manager). This device hasn't reported yet whether it is supervised.">supervised only</span>{% endif %}{% endmacro %}
+{% set g = d.geo|jl or {} %}{% set o = osstatus(d) %}
+{% set kind = (('iPad' if (d.model or '').startswith('iPad') else 'iPhone') if ios else 'Mac') %}
+<section class="card"><div class="devtop"><div class="devinfo">
+<h1>{{ d|dname }} <span class="st {{ d.status }}">{{ d.status }}</span></h1>
+{% if d.label and d.name %}<p class="sub">Device name: {{ d.name }}</p>{% endif %}
+{% set comp = compliant(d) %}{% if comp is not none %}<p>{% if comp %}<a href="/admin/compliance" class="pill bad">not compliant</a> <span class="note">{{ comp|join(', ') }}</span>{% else %}<a href="/admin/compliance" class="pill good">compliant</a>{% endif %}</p>{% endif %}
+<details class="labeledit"><summary class="note">Set label</summary>
+<form method="post" action="/admin/label/{{ d.udid }}" class="row">{{ csrf() }}<input name="label" value="{{ d.label or '' }}" maxlength="60" placeholder="e.g. office-imac" aria-label="Label"><button>Save</button></form>
+<p class="note">Only used in this MDM - the device keeps its own name. Empty = use the device name.</p></details>
+<div class="facts">
+<div><span class="lbl">Category</span><b>{{ kind }}</b></div>
+<div><span class="lbl">Device</span><b>{{ info.ModelName or d.model or '-' }}</b></div>
+<div><span class="lbl">Software</span><b class="{{ 'bad' if o and o.state == 'update' else '' }}">{{ osname }} {{ d.os_version or '-' }}</b>
+{% if o and o.state == 'update' %}<span class="bad small">update to {{ o.latest }} available{% if o.newest != o.latest %} (or {{ osname }} {{ o.newest }}){% endif %}</span>
+{% elif o and o.state == 'upgrade' %}<span class="note">up to date - {{ osname }} {{ o.newest }} available</span>
+{% elif o %}<span class="good small">latest</span>{% endif %}</div>
+<div><span class="lbl">Serial number</span><b>{{ d.serial or '-' }}</b></div>
+<div><span class="lbl">Last reported</span><b>{% set ds = devstate(d) %}<span class="dot {{ ds[0] }}"></span>{{ ds[1] }}</b><span class="note">last answer {{ d.last_seen|ago }}{% if ds[0] == "sleep" %} - postpones commands until someone wakes it / logs in{% endif %}</span>
+<span class="note">{{ d.last_seen|ts }}</span></div>
+<div><span class="lbl">Public IP</span><b>{{ d.public_ip or '-' }}</b>{% if g.city or g.country %}<span class="note">{{ g.city }}{% if g.region %}, {{ g.region }}{% endif %}, {{ g.country }}</span>{% endif %}</div>
+</div></div>
+<div class="devmap">{% set m = mapview(g.lat, g.lon) if g else none %}
+{% if m %}<svg class="map" viewBox="0 0 {{ m.w }} {{ m.h }}" role="img" aria-label="approximate location">
+{% for t in m.tiles %}<image href="/admin/tile/{{ t.z }}/{{ t.x }}/{{ t.y }}.png" x="{{ t.px }}" y="{{ t.py }}" width="256" height="256"/>{% endfor %}
+<circle cx="{{ m.mx }}" cy="{{ m.my }}" r="34" fill="#2f6fde" fill-opacity="0.15" stroke="#2f6fde" stroke-width="1.5"/>
+<circle cx="{{ m.mx }}" cy="{{ m.my }}" r="7" fill="#2f6fde" stroke="#fff" stroke-width="2.5"/></svg>
+<p class="maplbl"><b>{{ g.city or g.country }}</b> - approximate, from the public IP (not GPS)<br>
+<a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap</a> ·
+<a href="https://db-ip.com" rel="noopener noreferrer" target="_blank">IP Geolocation by DB-IP</a></p>
+{% else %}<div class="nomap">No location yet - it appears after the next check-in from a public network.</div>{% endif %}
+</div></div>
+<div class="row">
+<a class="button" href="/admin/devices/{{ d.udid }}/inventory">Detailed inventory</a>
+<form method="post" action="/admin/devices/{{ d.udid }}/refresh">{{ csrf() }}<button>Refresh inventory</button></form>
+{% if d.status == 'approved' %}<a class="button" href="#lock">Lock</a>{% endif %}
+{% if d.status == 'pending' %}<form method="post" action="/admin/devices/{{ d.udid }}/approve">{{ csrf() }}<button class="ok">Approve this {{ ('iPad' if (d.model or '').startswith('iPad') else 'iPhone') if ios else 'Mac' }}</button></form>{% endif %}
+</div>
+{% if d.status == 'approved' %}
+<div class="modal" id="lock"><div class="box"><h2>Lock {{ d|dname }}</h2>
+<form method="post" action="/admin/devices/{{ d.udid }}/lock">{{ csrf() }}
+<label>Message on the lock screen (optional)<input name="message" maxlength="200"></label>
+<label>Phone number (optional)<input name="phone" maxlength="40"></label>
+{% if ios %}<label class="inline-label"><input type="checkbox" name="ack" value="1" required> Lock the screen now</label>
+<p class="note">The {{ 'iPad' if (d.model or '').startswith('iPad') else 'iPhone' }} locks immediately and unlocks with its own passcode (no PIN from here).</p>
+{% else %}<label class="inline-label"><input type="checkbox" name="ack" value="1" required> The Mac restarts right away - unsaved work is lost</label>
+<p class="note">You need the 6-digit PIN to unlock it - it appears in the command list below.</p>{% endif %}
+<div class="row"><button class="warn">Lock now</button><a class="button grey" href="#">Cancel</a></div></form></div></div>
+{% endif %}
+{% if d.status == 'pending' %}<p class="note">Pending devices only get inventory requests. Approve it if you know this device - only then can you send settings, Wi-Fi, apps, lock or wipe.</p>{% endif %}
+</section>
+
+<section class="card"><div class="cols2">
+<div class="storage">{% set dn = donut((info.DeviceCapacity or 0) - (info.AvailableDeviceCapacity or 0), info.DeviceCapacity) if info.DeviceCapacity else none %}
+<h2>Storage</h2>{% if dn %}<div class="storagebox"><svg class="donut" viewBox="0 0 100 100" role="img" aria-label="storage used">
+<circle cx="50" cy="50" r="{{ dn.r }}" fill="none" stroke="#e2e8f0" stroke-width="12"/>
+<circle cx="50" cy="50" r="{{ dn.r }}" fill="none" stroke="{{ '#c53030' if dn.pct >= 90 else '#2f6fde' }}" stroke-width="12" stroke-dasharray="{{ dn.dash }} {{ dn.circ }}" transform="rotate(-90 50 50)"/>
+<text x="50" y="52" text-anchor="middle" font-size="16" font-weight="600" fill="#1d2330">{{ dn.pct }}%</text>
+<text x="50" y="66" text-anchor="middle" font-size="9" fill="#5b6475">used</text></svg>
+<dl class="kv"><dt>Free</dt><dd>{{ info.AvailableDeviceCapacity|round(1) }} GB</dd><dt>Total</dt><dd>{{ info.DeviceCapacity|round(1) }} GB</dd>
+{% if ios %}<dt>Battery</dt><dd>{% if info.BatteryLevel %}{{ ((info.BatteryLevel or 0) * 100)|round|int }} %{% else %}-{% endif %}</dd>
+{% else %}<dt>Encrypted</dt><dd>{{ 'FileVault on' if sec.FDE_Enabled else ('FileVault off' if sec else '-') }}</dd>{% endif %}</dl></div>
+{% else %}<p class="note">No data yet - refresh the inventory.</p>{% endif %}</div>
+<div><h2>Security &amp; status</h2><table class="kvtable">
+{% if ios %}
+<tr><td>Passcode</td><td>{% if sec.PasscodePresent %}<span class="good">set</span>{% elif sec %}<span class="bad">none</span>{% else %}-{% endif %}</td></tr>
+<tr><td>Find My</td><td>{{ 'on' if info.IsDeviceLocatorServiceEnabled else ('off' if info else '-') }}</td></tr>
+<tr><td>Phone number</td><td>{{ info.PhoneNumber or '-' }}</td></tr>
+<tr><td>Carrier</td><td>{{ info.CurrentCarrierNetwork or info.SubscriberCarrierNetwork or '-' }}{% if info.IsRoaming %} (roaming){% endif %}</td></tr>
+<tr><td>iCloud backup</td><td>{{ info.LastCloudBackupDate or ('off' if info and not info.IsCloudBackupEnabled else '-') }}</td></tr>
+{% else %}
+<tr><td>FileVault</td><td>{% if sec.FDE_Enabled %}<span class="good">on</span>{% elif sec %}<span class="bad">off</span>{% else %}-{% endif %}</td></tr>
+<tr><td>Firewall</td><td>{% if sec.FirewallSettings and sec.FirewallSettings.FirewallEnabled %}<span class="good">on</span>{% elif sec %}<span class="bad">off</span>{% else %}-{% endif %}</td></tr>
+<tr><td>System Integrity Protection</td><td>{{ 'on' if info.SystemIntegrityProtectionEnabled else ('off' if info else '-') }}</td></tr>
+{% endif %}
+<tr><td>Activation Lock</td><td>{{ 'on' if info.IsActivationLockEnabled else ('off' if info else '-') }}</td></tr>
+<tr><td>Supervised</td><td>{{ ('yes' if sup else 'no') if sup_known else 'not reported yet' }}</td></tr>
+<tr><td>Enrolled</td><td>{{ d.enrolled_at|ts }}</td></tr>
+<tr><td>Last inventory</td><td>{{ d.last_inventory|ts }}</td></tr>
+<tr><td>UDID</td><td><code>{{ d.udid }}</code></td></tr>
+</table></div></div></section>
+
+{% if d.status == 'approved' %}
+<section class="card"><h2>Actions</h2>
+{% if ios and not can_sup %}<p class="note">This {{ kind }} is not supervised: restart, shut down, Lost Mode and location are not available. Supervise it with Apple Configurator (Mac, USB cable - erases the device) or Apple Business Manager.</p>
+{% else %}<div class="row">
+<form method="post" action="/admin/devices/{{ d.udid }}/restart">{{ csrf() }}<input type="hidden" name="notify" value="1"><button>Restart{% if not ios %} (ask user){% endif %}</button>{% if ios %}{{ suponly() }}{% endif %}</form>
+<form method="post" action="/admin/devices/{{ d.udid }}/shutdown">{{ csrf() }}<button>Shut down</button>{% if ios %}{{ suponly() }}{% endif %}</form>
+{% if ios %}{% if info.IsMDMLostModeEnabled %}<form method="post" action="/admin/devices/{{ d.udid }}/lostmode-off">{{ csrf() }}<button class="warn">Disable Lost Mode</button></form>
+<form method="post" action="/admin/devices/{{ d.udid }}/lostmode-sound">{{ csrf() }}<button>Play Lost Mode sound</button></form>
+<a class="button" href="#location">Find device</a>
+{% else %}<span><a class="button warn" href="#lostmode">Lost Mode</a>{{ suponly() }}</span>{% endif %}{% endif %}
+{% if not ios %}<form method="post" action="/admin/devices/{{ d.udid }}/autoupdate">{{ csrf() }}<button>Turn on automatic updates</button></form>{% endif %}
+</div>{% if ios and not sup_known %}<p class="note">This {{ kind }} hasn't reported yet whether it is supervised. Buttons marked "supervised only" are refused by the device if it isn't - "Refresh inventory" asks it again.</p>{% endif %}
+{% if not ios %}<p class="note">"Automatic updates" makes the Mac install updates by itself. To force a specific version by a set time, use "{{ osname }} update" under Software.</p>{% endif %}{% endif %}
+{% if ios and can_sup and not info.IsMDMLostModeEnabled %}<div class="modal" id="lostmode"><div class="box"><h2>Lost Mode for {{ d|dname }}</h2>
+<form method="post" action="/admin/devices/{{ d.udid }}/lostmode">{{ csrf() }}
+<label>Message on the lock screen<input name="message" maxlength="200"></label>
+<label>Phone number<input name="phone" maxlength="40"></label>
+<label>Footnote (optional)<input name="footnote" maxlength="200"></label>
+<label class="inline-label"><input type="checkbox" name="ack" value="1" required> Lock the device and track it in Lost Mode</label>
+<p class="note">Needs a message or a phone number. The device locks and cannot be used until you disable Lost Mode here. Once it is on, you can play a sound to find it.</p>
+<div class="row"><button class="warn">Enable Lost Mode</button><a class="button grey" href="#">Cancel</a></div></form></div></div>{% endif %}
+{% if ios and can_sup and info.IsMDMLostModeEnabled %}{% set loc = d.location|jl %}{% set lm = mapview(loc.lat, loc.lon, 15, 420, 300, loc.acc) if loc else none %}
+<div class="modal" id="location"><div class="box"><h2>Location of {{ d|dname }}</h2>
+{% if lm %}<svg class="map" viewBox="0 0 {{ lm.w }} {{ lm.h }}" role="img" aria-label="device location">
+{% for t in lm.tiles %}<image href="/admin/tile/{{ t.z }}/{{ t.x }}/{{ t.y }}.png" x="{{ t.px }}" y="{{ t.py }}" width="256" height="256"/>{% endfor %}
+{% if lm.r %}<circle cx="{{ lm.mx }}" cy="{{ lm.my }}" r="{{ lm.r }}" fill="#2f6fde" fill-opacity="0.15" stroke="#2f6fde" stroke-width="1.5"/>{% endif %}
+<circle cx="{{ lm.mx }}" cy="{{ lm.my }}" r="7" fill="#c53030" stroke="#fff" stroke-width="2.5"/></svg>
+<p class="maplbl"><b>{{ lm.lat }}, {{ lm.lon }}</b>{% if loc.acc %} (accurate to about {{ loc.acc|round|int }} m){% endif %}<br>
+Received {{ loc.at|ago }} - <a href="https://www.openstreetmap.org/?mlat={{ lm.lat }}&amp;mlon={{ lm.lon }}#map=17/{{ lm.lat }}/{{ lm.lon }}" rel="noopener noreferrer" target="_blank">open in OpenStreetMap</a> ·
+<a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap</a></p>
+{% else %}<p class="note">No location yet. Click "Ask for location" - the device answers when it is online, then reload this page.</p>{% endif %}
+<form method="post" action="/admin/devices/{{ d.udid }}/locate">{{ csrf() }}
+<div class="row"><button>Ask for location</button><a class="button" href="/admin/devices/{{ d.udid }}#location">Reload</a><a class="button grey" href="#">Close</a></div></form>
+<p class="note">Only works while the device is in Lost Mode. Asking again sends a new request; the map shows the latest answer.</p></div></div>{% endif %}</section>
+
+{% macro toggle(action, on) %}{% if sess.role != "viewer" %}<form method="post" action="/admin/devices/{{ d.udid }}/{{ action }}-{{ 'off' if on else 'on' }}" class="inline">{{ csrf() }}<button class="small">Turn {{ 'off' if on else 'on' }}</button></form>{% endif %}{% endmacro %}
+{% macro state(v) %}{% if v is none %}<span class="note">not reported yet</span>{% else %}<b>{{ 'on' if v else 'off' }}</b>{% endif %}{% endmacro %}
+<section class="card"><h2>Connectivity</h2><table class="kvtable">
+{% if ios and cellular %}
+<tr><td>Data roaming</td><td>{{ state(info.DataRoamingEnabled) }} {{ toggle("roaming", info.DataRoamingEnabled) }}</td></tr>
+<tr><td>Personal Hotspot</td><td>{{ state(info.PersonalHotspotEnabled) }} {{ toggle("hotspot", info.PersonalHotspotEnabled) }}</td></tr>
+{% endif %}
+{% if not ios or can_sup %}<tr><td>Bluetooth{% if ios %}{{ suponly() }}{% endif %}</td><td>{% if bt %}<b>{{ 'on' if bt.on else 'off' }}</b> <span class="note">last set by SFT MDM {{ bt.when|ago }}{% if bt.status != 'Acknowledged' %} - {{ bt.status }}{% endif %}</span>{% else %}<span class="note">unknown (Apple doesn't report it)</span>{% endif %}
+{% if sess.role != "viewer" %}<form method="post" action="/admin/devices/{{ d.udid }}/bluetooth-on" class="inline">{{ csrf() }}<button class="small">Turn on</button></form>
+<form method="post" action="/admin/devices/{{ d.udid }}/bluetooth-off" class="inline">{{ csrf() }}<button class="small">Turn off</button></form>{% endif %}</td></tr>{% endif %}
+</table>
+{% if ios and not cellular %}<p class="note">No SIM card reported - data roaming and Personal Hotspot don't apply.</p>{% endif %}
+{% if ios and not can_sup %}<p class="note">Bluetooth can only be switched on supervised iPhones/iPads. Apple has no command to turn Wi-Fi or mobile data off.</p>{% endif %}
+{% if not ios %}<p class="note">Apple doesn't report whether Bluetooth is on - SFT MDM shows what it last set. The user can still change it on the Mac.</p>{% endif %}
+</section>
+
+<section class="card"><h2>Wi-Fi</h2>
+{% if nets %}<form method="post" action="/admin/devices/{{ d.udid }}/wifi" class="row">{{ csrf() }}
+<select name="network">{% for n in nets %}<option value="{{ n.id }}">{{ n.name }} ({{ n.ssid }})</option>{% endfor %}</select><button>Add to this {{ kind }}</button></form>
+{% else %}<p>Save networks under <a href="/admin/wifi">Wi-Fi</a> first - then you can add them to one or many devices.</p>{% endif %}
+</section>
+
+<section class="card"><h2>Software</h2>
+<div id="osupdate"><h3>{{ osname }} update</h3>
+{% if osup %}{% set pv = (osup_ddm.softwareupdate or {})['pending-version'] or {} %}
+<p>Enforced: <b>{{ osname }} {{ osup.version }}</b> - installed at the latest <b>{{ osup.deadline|replace('T', ' ') }}</b> <span class="note">(the device's local time)</span><br>
+Status: <span class="{{ osup_state[1] }}"><b>{{ osup_state[0] }}</b></span>{% if pv['os-version'] %} <span class="note">- pending on the device: {{ osname }} {{ pv['os-version'] }}</span>{% endif %}{% if d.ddm_at %} <span class="note">(reported {{ d.ddm_at|ago }})</span>{% endif %}</p>
+{% if sess.role == 'admin' %}<form method="post" action="/admin/devices/{{ d.udid }}/osupdate-cancel" class="inline">{{ csrf() }}<button class="small grey">{{ 'Remove' if osup_state[0] == 'installed' else 'Cancel enforced update' }}</button></form>{% endif %}
+{% endif %}
+{% if osup_why %}<p class="note">Enforcing an update: {{ osup_why }}.</p>
+{% elif sess.role == 'admin' and os_avail %}<form method="post" action="/admin/devices/{{ d.udid }}/osupdate" class="osupd">{{ csrf() }}
+<label>Version<select name="version">{% for v in os_avail %}<option value="{{ v }}">{{ osname }} {{ v }}</option>{% endfor %}</select></label>
+<label>Install at the latest<select name="when"><option value="asap">as soon as possible</option><option value="tonight">tonight, 22:00</option><option value="tomorrow">tomorrow, 08:00</option><option value="custom">at the date below</option></select></label>
+<label>Date (for "at the date below")<input type="datetime-local" name="at" value="{{ osup_now }}"></label>
+<button class="warn">{{ 'Change enforced update' if osup else 'Enforce update' }}</button></form>
+<p class="note">The {{ kind }} downloads the update and reminds the user. If it isn't installed by then, it installs and restarts by itself. Times are the device's local time ({{ osup_tz }}). Only versions Apple currently offers for this device are listed.</p>
+{% elif not os_avail and not osup %}<p class="note">No newer {{ osname }} offered for this device by Apple{% if not o %} (Apple's version list isn't loaded yet){% endif %}.</p>{% endif %}
+</div>
+{% if ios and sapps and can_sup %}<h3>App Store apps{{ suponly() }}</h3>
+{% for a in sapps %}<form method="post" action="/admin/devices/{{ d.udid }}/storeinstall" class="storedev">{{ csrf() }}<input type="hidden" name="store_app" value="{{ a.id }}">
+<b>{{ a.name }}</b>{% if a.custom %} <span class="pill">custom values for this device</span>{% endif %}{% if sess.role == 'admin' %}{% for it in a.pd %}<label>{{ it.k }} <span class="note">(this device)</span><input name="ov:{{ it.k }}" value="{{ it.cur or it.v }}" placeholder="default"></label>{% endfor %}{% endif %}
+<div class="row"><button>Install</button>{% if a.has_cfg %}<button formaction="/admin/devices/{{ d.udid }}/storesettings" class="grey">Send settings only</button>{% endif %}{% if a.custom %}<button formaction="/admin/devices/{{ d.udid }}/storerestore" class="warn" title="Forget this device's custom values and send the app's default settings">Restore defaults</button>{% endif %}</div></form>
+{% endfor %}
+<p class="note">Apps and their settings are managed on the <a href="/admin/store">App Store</a> page. Fields shown here are the settings marked "per device"; leave one empty to use its default.</p>
+{% elif ios and can_sup %}<p class="note">Add apps on the <a href="/admin/store">App Store</a> page - then you can install them here.</p>
+{% elif ios %}<p class="note">App Store apps can only be installed on supervised iPhones/iPads (Apple Configurator or Apple Business Manager) - Apple refuses them on this one.</p>{% endif %}
+{% if ios %}
+{% elif pkgs %}<h3>Mac package</h3><form method="post" action="/admin/devices/{{ d.udid }}/install" class="row">{{ csrf() }}
+<select name="package">{% for p in pkgs %}<option value="{{ p.id }}">{{ p.name }} {{ p.version }}</option>{% endfor %}</select><button>Install</button></form>
+{% else %}<p>Upload packages under <a href="/admin/packages">Packages</a> first.</p>{% endif %}
+<h3>Configuration profile</h3>
+{% if libprofs %}<form method="post" action="/admin/devices/{{ d.udid }}/libprofile" class="row">{{ csrf() }}
+<select name="lib_profile">{% for p in libprofs %}{% if p.platform in ('all', d.platform or 'macos') %}<option value="{{ p.id }}">{{ p.name }}</option>{% endif %}{% endfor %}</select><button>Install profile</button></form>{% endif %}
+<p class="note">Profiles come from the <a href="/admin/profiles">Profiles</a> library - or upload a one-off file:</p>
+<form method="post" action="/admin/devices/{{ d.udid }}/profile-upload" enctype="multipart/form-data" class="row">{{ csrf() }}
+<input type="file" name="file" accept=".mobileconfig" required><button>Install profile</button></form>
+<p class="note">Unsigned .mobileconfig (e.g. from iMazing Profile Editor). Profiles with another MDM are refused.</p></section>
+{% endif %}
+
+{% if d.status == 'approved' and sess.role == 'admin' %}<section class="card"><details><summary><h2 class="inline">Custom command</h2></summary>
+<p class="note">Paste a full MDM command plist or just the <code>Command</code> dict. A fresh CommandUUID is always added for you. The result shows up in the command list below.</p>
+<form method="post" action="/admin/custom/{{ d.udid }}" enctype="multipart/form-data">{{ csrf() }}
+<label>Property list (XML)<textarea name="plist" rows="14" spellcheck="false" placeholder="&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;&#10;&lt;plist version=&quot;1.0&quot;&gt;&lt;dict&gt;&#10;  &lt;key&gt;Command&lt;/key&gt;&lt;dict&gt;&#10;    &lt;key&gt;RequestType&lt;/key&gt;&lt;string&gt;ProfileList&lt;/string&gt;&#10;  &lt;/dict&gt;&#10;&lt;/dict&gt;&lt;/plist&gt;"></textarea></label>
+<label>…or a .plist / .xml file<input type="file" name="file" accept=".plist,.xml"></label>
+<label>2FA code<input name="code" inputmode="numeric" required autocomplete="off"></label>
+<button class="warn">Send command</button></form>
+<p class="note">Anything the MDM protocol allows can be sent here, including wipes - double-check it.</p></details></section>
+{% endif %}
+
+<section class="card" id="profiles"><h2>Profiles on this {{ kind }} ({{ profs|length }})</h2><table>
+{% for p in profs|byname %}<tr><td>{{ p.name }}</td><td><code>{{ p.id }}</code></td><td>{{ 'managed' if p.managed else '' }}</td>
+<td>{% if d.status == 'approved' and p.id != enroll_id and p.managed %}{% if p.id in libids and sess.role != 'viewer' %}<form method="post" action="/admin/devices/{{ d.udid }}/libprofile-repush" class="inline">{{ csrf() }}<input type="hidden" name="lib_profile" value="{{ libids[p.id] }}"><button class="small" title="Remove the profile and install the current version from the library again">Re-push</button></form> {% endif %}{% if sess.role == 'admin' %}<form method="post" action="/admin/devices/{{ d.udid }}/profile-remove" class="inline">{{ csrf() }}<input type="hidden" name="identifier" value="{{ p.id }}"><button class="small">Remove</button></form>{% endif %}{% endif %}</td></tr>{% endfor %}
+</table></section>
+
+{% set can_rm = d.status == 'approved' and sess.role == 'admin' %}
+<section class="card" id="apps"><details{% if request.query_params.get('apps') %} open{% endif %}><summary><h2 class="inline">Apps ({{ apps|length }})</h2></summary>
+{% if can_rm %}<form method="post" action="/admin/devices/{{ d.udid }}/app-remove" id="appsform">{{ csrf() }}{% endif %}
+<table class="list">{% if can_rm %}<tr><th><input type="checkbox" id="appsall" aria-label="Select all apps" title="Select all"></th><th>Name</th><th>Version</th><th>Bundle ID</th><th></th></tr>{% endif %}
+{% for a in apps|byname %}<tr>{% if can_rm %}<td>{% if a.id %}<input type="checkbox" name="bundle_id" value="{{ a.id }}" class="appsel" aria-label="Select {{ a.name }}">{% endif %}</td>{% endif %}<td>{{ a.name }}</td><td>{{ a.version or '' }}</td><td><code>{{ a.id }}</code></td>
+<td>{% if can_rm and a.id %}<button class="small" name="only" value="{{ a.id }}">Remove</button>{% endif %}</td></tr>{% endfor %}
+</table>
+{% if can_rm %}<p class="row"><button class="danger" id="appsremove">Remove selected</button> <span class="note" id="appscount"></span></p></form>
+<script src="/static/apps.js?v={{ asset_v('apps.js') }}"></script>{% endif %}
+<p class="note">Only apps installed by this MDM can be removed - the device refuses the others. The app list is read again automatically 15 seconds after the device confirms.</p></details></section>
+
+<section class="card"><h2>History</h2>{% if history %}<table class="list"><tr><th>Time</th><th>Admin</th><th>Action</th><th>Detail</th></tr>
+{% for r in history %}<tr><td>{{ r.ts|ts }}</td><td>{{ r.admin }}</td><td>{{ r.action }}</td><td>{{ r.detail }}</td></tr>{% endfor %}</table>
+<p class="note"><a href="/admin/audit?q={{ d.udid }}">Full audit log for this device</a></p>{% else %}<p class="note">No admin actions yet.</p>{% endif %}</section>
+<section class="card"><h2>Commands</h2><table><tr><th>Sent</th><th>By</th><th>Command</th><th>Status</th><th>Info</th></tr>
+{% for c in cmds %}<tr><td>{{ c.created|ts }}</td><td>{{ c.created_by }}</td><td>{{ c.summary }}</td>
+<td><span class="st {{ c.status }}">{{ c.status }}</span></td>
+<td>{% if c.secret %}PIN <code class="sel">{{ c.secret }}</code> {% endif %}{{ c.error or '' }}
+{% if c.payload_enc and sess.role == 'admin' %}<details><summary class="note">Show command</summary><pre class="sel">{{ cmd_payload(c) }}</pre></details>{% endif %}</td></tr>{% endfor %}
+</table></section>
+
+{% if sess.role == "admin" %}<section class="card danger-zone"><h2>Danger zone</h2>
+{% if d.status == 'approved' %}
+<details><summary>Erase (wipe){% if ios %} - the mobile data plan (eSIM) is kept{% endif %}</summary><form method="post" action="/admin/devices/{{ d.udid }}/erase">{{ csrf() }}{{ confirm("Erase ALL data on this " ~ kind) }}</form></details>
+{% endif %}
+{% if d.status != 'removed' %}<details><summary>Remove from MDM (unenroll)</summary><form method="post" action="/admin/devices/{{ d.udid }}/unenroll">{{ csrf() }}{{ confirm("Unenroll") }}</form>
+<p class="note">Removes the MDM profile and everything it installed. The Mac keeps its data.</p></details>{% endif %}
+<details><summary>Forget (delete from this list)</summary><form method="post" action="/admin/devices/{{ d.udid }}/forget">{{ csrf() }}{{ confirm("Forget device") }}</form></details>
+</section>{% endif %}
+{% endblock %}

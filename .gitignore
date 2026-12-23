@@ -1,0 +1,27 @@
+# secrets and runtime data - never commit
+.env
+.env.*
+data/
+*.key
+*.pem
+!app/sftmdm/apple-root-ca.pem
+push.*
+mdm-apns/
+# generated on each server from Microsoft's download
+app/sftmdm/winpolicies.json
+# python / tooling
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.venv-test/
+.venv-run/
+venv/
+*.tgz
+*.deb
+.DS_Store
+LOCAL-ADMIN.txt
+*.pkg
+*.p12
+*.mobileconfig
+SFT-MDM-Test*

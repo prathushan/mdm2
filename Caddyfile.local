@@ -1,0 +1,42 @@
+# SFT MDM - local TLS reverse proxy (mirrors deploy/compose.yml's Caddy routing).
+# Terminates HTTPS on :443 with the mkcert cert and routes to the native services:
+#   /scep        -> scepserver (127.0.0.1:8081)
+#   /mdm,/enroll,/pkg,/static,/healthz -> app (127.0.0.1:8000)   [device-facing, public]
+#   everything else from the LAN         -> app (127.0.0.1:8000)   [admin area]
+# Binding :443 needs root -> run with:  sudo ./run-proxy.sh
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://192.168.1.10 {
+	tls /Users/admin/Desktop/sft-mdm/data/tls/cert.pem /Users/admin/Desktop/sft-mdm/data/tls/key.pem
+
+	handle /internal/* {
+		respond 404
+	}
+
+	handle /scep {
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	@public path /mdm /enroll/* /pkg/* /static/* /healthz
+	handle @public {
+		reverse_proxy 127.0.0.1:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	@lan remote_ip private_ranges
+	handle @lan {
+		reverse_proxy 127.0.0.1:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	respond 404
+}
+
+http://192.168.1.10 {
+	redir https://{host}{uri} permanent
+}
